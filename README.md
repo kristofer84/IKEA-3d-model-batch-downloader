@@ -55,3 +55,46 @@ Downloaded files are saved in the `downloaded-files` directory within the script
 - The script won't download the same file twice, even if run multiple times
 - You can run the script again with different category URLs to download more 3D models
 - If you encounter any issues, make sure you have a stable internet connection and try running the script again
+
+## ikea3d.py - current IKEA endpoints (2026)
+
+`ikea-glb-downloader.py` no longer finds anything: the `#pip-xr-viewer-model`
+script tag it scrapes is gone from IKEA product pages, and `?page=N` on a
+category URL returns the same first 115 products every time. `ikea3d.py` does
+the same job against the endpoints IKEA actually uses, with plain `requests`
+and no browser:
+
+- listing: `POST https://sik.search.blue.cdtapps.com/<market>/<lang>/search?c=listaf&v=<version>`
+  with `{"searchParameters":{"input":"<categoryKey>","type":"CATEGORY"},
+  "components":[{"component":"PRIMARY_AREA","types":{"main":"PRODUCT"},
+  "window":{"offset":N,"size":1000}}]}` - a whole category per request, paged by `offset`.
+- 3D model: `https://web-api.ikea.com/<market>/<lang>/rotera/static/models/<itemNo>-mini.glb`
+  - `200` + `model/gltf-binary` if the product has a model, `404` if not.
+
+Usage, resumable and idempotent (state lives in `<out-dir>/state`):
+
+```sh
+./run.sh /mnt/readynas/other/ikea-3d-models
+```
+
+which runs the three stages in order:
+
+| stage | what it does | writes |
+|---|---|---|
+| `cats` | BFS of the `/<market>/<lang>/cat/` tree | `state/categories.txt` |
+| `list` | one SIK request per category, deduped by itemNo | `state/products.jsonl` |
+| `download` | GET the rotera URL, save `<out>/<Category>/<name> <type> - <colour> (<itemNo>).glb` | `state/downloaded.txt`, `state/no_model.txt` |
+
+Re-running `./run.sh <out-dir>` re-crawls the categories and fetches only
+products not already in `downloaded.txt` or `no_model.txt`, so it picks up new
+products and new models. `IKEA_RECHECK=1 ./run.sh <out-dir>` also re-asks about
+products that had no model before.
+
+Environment: `IKEA_MARKET` (default `se`), `IKEA_LANG` (`sv`), `IKEA_WORKERS`
+(4), `IKEA_RATE` (3 requests/s, global), `IKEA_SIK_VERSION` (the `v=` value,
+default `20260727`), `IKEA_RECHECK`.
+
+Notes from the 2026-12-14 Swedish run: 1399 categories, 12790 products, 6604
+with a model (1.5 GB), 6186 without. `web-api.ikea.com` sits behind
+Cloudflare; more than ~3 req/s gets `429` with `retry-after`, which the download
+stage honours and backs off on, so keep `IKEA_WORKERS` low.
